@@ -18,6 +18,8 @@ public class Ticket {
   public Instant pausedAt;
   /** Total seconds the SLA clock was paused in earlier PENDING periods; dueAt already includes them. */
   public Long pausedSeconds;
+  /** Set when the employee reopens a resolved ticket; the SLA clock restarts from this moment. */
+  public Instant reopenedAt;
   public Instant resolvedAt;
   @Column(length=4000) public String resolutionNotes;
   @ManyToOne @JoinColumn(name="escalated_by") public User escalatedBy;

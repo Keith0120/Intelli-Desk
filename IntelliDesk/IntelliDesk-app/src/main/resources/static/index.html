@@ -415,10 +415,10 @@ async function start(){
 /* ── App shell & routing ────────────────────────────────────────────────── */
 const ROLES={
   EMPLOYEE:{ws:'Employee Workspace',chip:'IT Service',ph:'Search tickets, help, or commands',nav:[['dash','Dashboard'],['tickets','My Tickets'],['new','New Ticket'],['faq','FAQ']]},
-  TECHNICIAN:{ws:'Technician Workspace',chip:'Technician',ph:'Search tickets, users, or knowledge',nav:[['dash','Dashboard'],['tickets','All Tickets'],['mine','Assigned to Me'],['kb','Knowledge Base']]},
-  ADMIN:{ws:'Admin Console',chip:'Admin',ph:'Search tickets, users, or commands',nav:[['dash','Overview'],['tickets','Tickets'],['users','Users'],['techs','Technicians'],['kb','Knowledge Base'],['settings','Settings']]}
+  TECHNICIAN:{ws:'Technician Workspace',chip:'Technician',ph:'Search tickets, users, or knowledge',nav:[['dash','Dashboard'],['tickets','All Tickets'],['mine','Assigned to Me'],['transfers','My Transfers'],['kb','Knowledge Base']]},
+  ADMIN:{ws:'Admin Console',chip:'Admin',ph:'Search tickets, users, or commands',nav:[['dash','Overview'],['tickets','Tickets'],['users','Users'],['techs','Technicians'],['transfers','Transfer Requests'],['kb','Knowledge Base'],['settings','Settings']]}
 };
-const PAGES={dash:()=>({EMPLOYEE:empDash,TECHNICIAN:techDash,ADMIN:adminDash})[me.role](),tickets:ticketList,new:newTicket,faq,mine:assigned,kb,users,techs,settings,ticket};
+const PAGES={dash:()=>({EMPLOYEE:empDash,TECHNICIAN:techDash,ADMIN:adminDash})[me.role](),tickets:ticketList,new:newTicket,faq,mine:assigned,kb,users,techs,transfers,settings,ticket};
 let active='dash';
 function go(p,arg){window.scrollTo(0,0);safe(PAGES[p])(arg)}
 function shell(nav,html){
@@ -589,8 +589,9 @@ async function assigned(){
 
 /* ── Ticket detail ──────────────────────────────────────────────────────── */
 async function ticket({id,from='tickets'}){
-  const [t,cm,h,at]=await Promise.all([api('/tickets/'+id),api(`/tickets/${id}/comments`),api(`/tickets/${id}/history`),api(`/tickets/${id}/attachments`)]);
-  return me.role==='EMPLOYEE'?empTicket(t,cm,at,from):staffTicket(t,cm,h,at,from)
+  const staff=me.role!=='EMPLOYEE';
+  const [t,cm,h,at,tr]=await Promise.all([api('/tickets/'+id),api(`/tickets/${id}/comments`),api(`/tickets/${id}/history`),api(`/tickets/${id}/attachments`),staff?api(`/tickets/${id}/transfer-requests`):[]]);
+  return staff?staffTicket(t,cm,h,at,from,tr):empTicket(t,cm,at,from)
 }
 function empTicket(t,cm,at,from){
   const feed=[...cm.map(c=>({at:c.createdAt,who:c.author.id===me.id?'You':c.author.name,text:c.body})),
@@ -598,7 +599,7 @@ function empTicket(t,cm,at,from){
   shell(from,`<button class="back" id="bk" style="margin:0 0 10px">← Tickets</button>
   <div class="ph" style="margin-bottom:22px;padding-bottom:22px;border-bottom:1px solid var(--line)"><div><h1>${esc(t.title)}</h1>
   <p style="font-size:12px">Ticket #${String(t.id).padStart(3,'0')} &nbsp;•&nbsp; ${esc(t.category.name)} &nbsp;•&nbsp; ${fDateY(t.createdAt)} &nbsp;•&nbsp; ${esc(t.assignee?.name||'Unassigned')}</p></div>
-  <div class="acts" style="gap:8px">${sPill(t.status)}<span class="pill wide p-${esc(t.priority.name)}"><span class="dot" style="background:currentColor;opacity:.5;width:5px;height:5px"></span>${esc(t.priority.name)}</span></div></div>
+  <div class="acts" style="gap:8px">${t.status==='RESOLVED'?'<button class="btn sm" id="ro">Reopen ticket</button>':''}${sPill(t.status)}<span class="pill wide p-${esc(t.priority.name)}"><span class="dot" style="background:currentColor;opacity:.5;width:5px;height:5px"></span>${esc(t.priority.name)}</span></div></div>
   <div class="grid2" style="grid-template-columns:minmax(0,1fr) 182px;gap:26px">
   <div class="card" style="padding:4px 22px 40px 6px">
     <h2 style="margin:6px 0 4px">Description</h2><p style="color:var(--body);white-space:pre-wrap;padding-bottom:36px;border-bottom:1px solid var(--line-2)">${esc(t.description)}</p>
@@ -618,6 +619,9 @@ function empTicket(t,cm,at,from){
     <div class="pr"><span>Created</span><b>${fDateY(t.createdAt)}</b></div>
     <button class="btn ghost sm" id="bt" style="width:100%;margin-top:8px">Back to tickets</button></div></div>`);
   $('#bk').onclick=$('#bt').onclick=()=>go(from);bindTicketDrop(t,from);
+  if($('#ro'))$('#ro').onclick=()=>{const m=modal('Reopen this ticket','<p class="muted" style="margin-bottom:14px">Is the problem back or not fully fixed? Tell IT support what is still wrong. The ticket returns to the technician and the response timer restarts.</p><label class="field"><span>What still needs attention?</span><textarea class="input" id="rr" maxlength="1000" placeholder="Describe what is still happening..."></textarea></label><p class="err" id="re"></p>','<button class="btn sm" id="rk">Reopen ticket</button>');
+    m.q('#rk').onclick=async()=>{const r=m.q('#rr').value.trim();if(!r){m.q('#re').textContent='Please describe what still needs attention.';return}
+      try{await api(`/tickets/${t.id}/reopen`,'POST',{reason:r});m.close();toast('Ticket reopened.');go('ticket',{id:t.id,from})}catch(e){m.q('#re').textContent=e.message}}};
   if($('#cf'))$('#cf').onsubmit=safe(async e=>{e.preventDefault();const b=$('#cb').value.trim();if(!b)return;await api(`/tickets/${t.id}/comments`,'POST',{body:b,visibility:'PUBLIC'});go('ticket',{id:t.id,from})})
 }
 function histText(x){
@@ -626,21 +630,25 @@ function histText(x){
   if(x.field==='status')return `${who} moved ticket to ${STATUS[x.newValue]||x.newValue}`;
   if(x.field==='assignee')return `${who} assigned ${x.newValue}`;
   if(x.field==='escalated')return `${who} escalated: ${x.newValue}`;
+  if(x.field==='reopened')return `${who} reopened the ticket: ${x.newValue}`;
+  if(x.field==='transfer')return `${who} ${x.newValue}`;
   if(x.field==='attachment')return `${who} attached ${x.newValue}`;
   if(x.field==='sla')return `SLA resumed after waiting on the employee; deadline moved ${dur(d(x.newValue)-d(x.oldValue))} later`;
   if(x.field==='priority')return `${who} changed priority from ${x.oldValue} to ${x.newValue}`;
   return `${who} changed ${x.field}`
 }
-async function staffTicket(t,cm,h,at,from){
+async function staffTicket(t,cm,h,at,from,tr=[]){
   const admin=me.role==='ADMIN',open=t.status!=='RESOLVED',canWork=open&&(admin||t.assignee?.id===me.id);
   const techs=admin&&open?await api('/technicians'):[];
+  const pendingTr=tr.find(x=>x.status==='PENDING'),mineAssigned=!admin&&t.assignee?.id===me.id;
   const events=[...h.map(x=>({at:x.changedAt,text:histText(x)})).filter(x=>x.text),
     ...cm.map(c=>({at:c.createdAt,text:`${c.author.id===me.id?'You':c.author.name}${c.visibility==='INTERNAL'?' (internal)':''}: ${c.body}`}))].sort((a,b)=>d(a.at)-d(b.at));
   const due=d(t.dueAt),dueTxt=sameDay(due,new Date())?fTime(t.dueAt):fDate(t.dueAt)+', '+fTime(t.dueAt);
   const stOpts=[t.status,...(NEXT_STATUS[t.status]||[])];
   shell(from,`<div class="ph"><div><h1>Ticket #${String(t.id).padStart(3,'0')}</h1>
   <div style="display:flex;align-items:center;gap:18px;margin-top:2px"><p style="font-size:17px;color:var(--body);margin:0">${esc(t.title)}</p><span style="display:flex;gap:6px">${sPill(t.status)}${pPill(t.priority.name).replace('class="pill','class="pill wide')}</span></div></div>
-  ${canWork?'<div class="acts"><button class="btn ghost" id="es">Escalate</button><button class="btn" id="rs">Resolve Ticket</button></div>':''}</div>
+  ${canWork?`<div class="acts">${mineAssigned&&!pendingTr?'<button class="btn ghost" id="tr">Request Transfer</button>':''}<button class="btn ghost" id="es">Escalate</button><button class="btn" id="rs">Resolve Ticket</button></div>`:''}</div>
+  ${transferBanner(pendingTr,tr,admin)}
   <div class="grid2" style="grid-template-columns:minmax(0,1fr) 300px;gap:24px">
   <div style="display:flex;flex-direction:column;gap:22px">
     <div class="card pad" style="padding:22px 18px"><h2 style="margin-bottom:18px">Request overview</h2>
@@ -679,7 +687,13 @@ async function staffTicket(t,cm,h,at,from){
   if($('#pqw'))$('#st').onchange=()=>{const on=$('#st').value==='PENDING';$('#pqw').style.display=on?'block':'none';if(on)$('#pq').focus()};
   $('#nf').onsubmit=safe(async e=>{e.preventDefault();const b=$('#nb').value.trim();if(!b)return;await api(`/tickets/${t.id}/comments`,'POST',{body:b,visibility:$('#pub').checked?'PUBLIC':'INTERNAL'});reload()});
   $('#nb').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey))$('#nf').requestSubmit()};
+  if($('#tap'))$('#tap').onclick=()=>approveTransfer(pendingTr,reload);
+  if($('#tdn'))$('#tdn').onclick=()=>denyTransfer(pendingTr,reload);
   if(!canWork)return;
+  if($('#tr'))$('#tr').onclick=safe(async()=>{const opts=await api('/technicians/options');
+    const m=modal('Request a ticket transfer','<p class="muted" style="margin-bottom:14px">An administrator must approve the transfer. You keep the ticket until they do.</p><label class="field"><span>Reason for the transfer</span><textarea class="input" id="trr" maxlength="1000" placeholder="Why should someone else take this ticket?"></textarea></label><label class="field" style="margin-top:12px"><span>Suggested technician (optional)</span><select class="input md" id="trp"><option value="">No preference</option>'+opts.map(o=>`<option value="${o.id}">${esc(o.name)}</option>`).join('')+'</select></label><p class="err" id="tre"></p>','<button class="btn sm" id="trs">Send request</button>');
+    m.q('#trs').onclick=async()=>{const r=m.q('#trr').value.trim(),p=m.q('#trp').value;if(!r){m.q('#tre').textContent='A reason is required.';return}
+      try{await api(`/tickets/${t.id}/transfer-requests`,'POST',{reason:r,preferredTechnicianId:p?+p:null});m.close();toast('Transfer request sent to the admins.');reload()}catch(e){m.q('#tre').textContent=e.message}}});
   $('#sv').onclick=safe(async()=>{
     const ns=$('#st').value,nt=$('#tc')?.value,q=$('#pq')?.value.trim();let changed=false;
     if(ns==='PENDING'&&ns!==t.status&&!q){$('#pq').focus();return toast('Write what you need from the employee before setting the ticket to Pending.')}
@@ -693,6 +707,36 @@ async function staffTicket(t,cm,h,at,from){
   $('#es').onclick=()=>{const m=modal('Escalate ticket','<label class="field"><span>Reason for escalation</span><textarea class="input" id="er" placeholder="Why does this need admin review?"></textarea></label><p class="err" id="ee"></p>','<button class="btn sm" id="eo">Escalate</button>');
     m.q('#eo').onclick=async()=>{const r=m.q('#er').value.trim();if(!r){m.q('#ee').textContent='A reason is required.';return}
       try{await api(`/tickets/${t.id}/escalate`,'POST',{reason:r});m.close();toast('Ticket escalated.');reload()}catch(e){m.q('#ee').textContent=e.message}}}
+}
+
+/* ── Technician transfer requests ───────────────────────────────────────── */
+const TR_LABEL={PENDING:'Pending approval',APPROVED:'Approved',DENIED:'Denied',CANCELLED:'Cancelled'};
+const trPill=s=>`<span class="pill wide ${s==='APPROVED'?'s-ok':s==='PENDING'?'s-PENDING':'s-off'}">${TR_LABEL[s]||s}</span>`;
+function transferBanner(p,all,admin){
+  if(p)return `<div class="secinfo" role="status" style="margin:0 0 22px;background:#fff7ed;border-color:#fed7aa;display:flex;justify-content:space-between;gap:16px;align-items:center"><div><b style="color:#9a3412">Transfer requested by ${esc(p.requestedBy.name)}</b><span style="display:block;margin-top:4px">${esc(p.reason)}${p.preferred?` · Suggested: ${esc(p.preferred.name)}`:''}</span>${admin?'':'<span style="display:block;margin-top:4px">Waiting for an administrator to approve it.</span>'}</div>${admin?'<div class="acts"><button class="btn danger sm" id="tdn">Deny</button><button class="btn sm" id="tap">Approve…</button></div>':''}</div>`;
+  const last=all[0];
+  if(last&&last.status==='DENIED'&&!admin)return `<div class="secinfo" role="status" style="margin:0 0 22px"><b>Your last transfer request was denied</b><span>${esc(last.decisionNote||'No reason given.')}</span></div>`;
+  return ''
+}
+async function approveTransfer(r,after){
+  const techs=await api('/technicians');
+  const m=modal('Approve transfer','<p class="muted" style="margin-bottom:14px">Ticket #'+String(r.ticket.id).padStart(3,'0')+' “'+esc(r.ticket.title)+'” is currently with '+esc(r.ticket.assignee?.name||'no one')+'. Choose who takes over.</p><label class="field"><span>New technician</span><select class="input md" id="tt">'+techs.filter(x=>x.id!==r.ticket.assignee?.id).map(x=>`<option value="${x.id}" ${r.preferred?.id===x.id?'selected':''}>${esc(x.name)} (${x.activeTickets} active)</option>`).join('')+'</select></label><p class="err" id="te"></p>','<button class="btn sm" id="ta">Approve & reassign</button>');
+  m.q('#ta').onclick=async()=>{try{await api(`/transfer-requests/${r.id}/approve`,'POST',{technicianId:+m.q('#tt').value});m.close();toast('Transfer approved.');after()}catch(e){m.q('#te').textContent=e.message}}
+}
+function denyTransfer(r,after){
+  const m=modal('Deny transfer','<label class="field"><span>Note for the technician (optional)</span><textarea class="input" id="dn" maxlength="1000" placeholder="Why is this request being denied?"></textarea></label><p class="err" id="de"></p>','<button class="btn danger sm" id="dd">Deny request</button>');
+  m.q('#dd').onclick=async()=>{try{await api(`/transfer-requests/${r.id}/deny`,'POST',{note:m.q('#dn').value.trim()});m.close();toast('Transfer denied.');after()}catch(e){m.q('#de').textContent=e.message}}
+}
+async function transfers(){
+  const admin=me.role==='ADMIN',all=await api('/transfer-requests'),pend=all.filter(x=>x.status==='PENDING');
+  shell('transfers',head(admin?'Transfer Requests':'My Transfers',admin?'Review technicians’ requests to hand tickets to someone else.':'Your requests to hand tickets to another technician.')+
+  `<div class="stats"><div class="card stat"><div class="l">Pending</div><div class="v">${pend.length}</div><div class="n">Awaiting admin approval</div></div><div class="card stat"><div class="l">Approved</div><div class="v">${all.filter(x=>x.status==='APPROVED').length}</div></div><div class="card stat"><div class="l">Denied</div><div class="v">${all.filter(x=>x.status==='DENIED').length}</div></div></div>
+  <div class="card pad"><h2>Requests</h2><p class="sub" style="margin-bottom:16px">Most recent first</p>
+  <table class="t"><thead><tr><th>Ticket</th><th>Requested by</th><th>Reason</th><th>Suggested</th><th>Status</th><th></th></tr></thead><tbody>${all.map(x=>`<tr class="click" data-t="${x.ticket.id}" tabindex="0"><td class="strong">#${String(x.ticket.id).padStart(3,'0')} ${esc(x.ticket.title)}<div class="faint" style="font-size:11px">${fWhen(x.createdAt)}</div></td><td>${esc(x.requestedBy.name)}</td><td style="max-width:260px">${esc(x.reason)}${x.decisionNote?`<div class="faint" style="font-size:11px">Admin: ${esc(x.decisionNote)}</div>`:''}</td><td>${esc(x.preferred?.name||'–')}</td><td>${trPill(x.status)}${x.newAssignee?`<div class="faint" style="font-size:11px">→ ${esc(x.newAssignee.name)}</div>`:''}</td>
+  <td style="text-align:right;white-space:nowrap">${admin&&x.status==='PENDING'?`<button class="btn danger sm" data-dn="${x.id}">Deny</button> <button class="btn sm" data-ap="${x.id}">Approve</button>`:''}</td></tr>`).join('')||'<tr><td colspan="6" class="empty">No transfer requests yet.</td></tr>'}</tbody></table></div>`);
+  rowsClick();
+  $$('[data-ap]').forEach(b=>b.onclick=e=>{e.stopPropagation();safe(approveTransfer)(all.find(x=>x.id===+b.dataset.ap),transfers)});
+  $$('[data-dn]').forEach(b=>b.onclick=e=>{e.stopPropagation();denyTransfer(all.find(x=>x.id===+b.dataset.dn),transfers)})
 }
 
 /* ── Knowledge base (sample content: there is no knowledge base API yet) ── */
