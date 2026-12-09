@@ -54,6 +54,13 @@ public class AdminController {
       return m;
     }).toList();
   }
+  /** Names only, so a technician can suggest who should take over a ticket. */
+  @GetMapping("/technicians/options")
+  public List<Map<String,Object>> technicianOptions(HttpSession s) {
+    User me = auth.require(s, ADMIN, TECHNICIAN);
+    return users.findByRole(TECHNICIAN).stream().filter(u -> u.active && !u.id.equals(me.id))
+        .map(u -> Map.<String,Object>of("id", u.id, "name", u.name)).toList();
+  }
   @GetMapping("/users") public List<User> users(HttpSession s) { auth.require(s, ADMIN); return users.findAll(); }
   @PostMapping("/users")
   public User create(@RequestBody NewUser b, HttpSession s) {
