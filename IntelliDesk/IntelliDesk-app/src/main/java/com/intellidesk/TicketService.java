@@ -169,18 +169,16 @@ public class TicketService {
     if (blank(reason)) throw err(HttpStatus.BAD_REQUEST, "A reason is required");
     if (reason.trim().length() > 1000) throw err(HttpStatus.BAD_REQUEST, "Reason is too long (1000 characters max)");
     if (transfers.existsByTicketAndStatus(t, TransferRequest.Status.PENDING)) throw err(HttpStatus.CONFLICT, "A transfer request is already waiting for admin approval");
-    User pref = null;
-    if (preferredId != null) {
-      pref = users.findById(preferredId).orElseThrow(() -> err(HttpStatus.BAD_REQUEST, "Unknown technician"));
-      if (pref.role != Role.TECHNICIAN || !pref.active || pref.id.equals(tech.id)) throw err(HttpStatus.BAD_REQUEST, "Pick a different active technician");
-    }
+    if (preferredId == null) throw err(HttpStatus.BAD_REQUEST, "Choose the technician to transfer the ticket to");
+    User pref = users.findById(preferredId).orElseThrow(() -> err(HttpStatus.BAD_REQUEST, "Unknown technician"));
+    if (pref.role != Role.TECHNICIAN || !pref.active || pref.id.equals(tech.id)) throw err(HttpStatus.BAD_REQUEST, "Pick a different active technician");
     TransferRequest r = new TransferRequest(); r.ticket = t; r.requestedBy = tech; r.preferred = pref; r.reason = reason.trim();
     r.status = TransferRequest.Status.PENDING; r.createdAt = Instant.now(); transfers.save(r);
     log(t, tech, "transfer", null, "requested a transfer: " + r.reason);
-    notes.notifyAll(notes.admins(), tech, t, tech.name + " asked to transfer ticket " + ref(t) + (pref == null ? "" : " to " + pref.name));
+    notes.notifyAll(notes.admins(), tech, t, tech.name + " asked to transfer ticket " + ref(t) + " to " + pref.name);
     return r;
   }
-  /** Admin approves: the ticket moves to the chosen technician (default: the one the requester suggested). */
+  /** Admin approves: the ticket moves to the chosen technician (default: the one the requester chose). */
   public TransferRequest approveTransfer(User admin, Long reqId, Long techId) {
     if (admin.role != Role.ADMIN) throw err(HttpStatus.FORBIDDEN, "Only admins can approve transfers");
     TransferRequest r = transfers.findById(reqId).orElseThrow(() -> err(HttpStatus.NOT_FOUND, "Transfer request not found"));
